@@ -1,0 +1,14 @@
+[
+  {
+    "id": "project-a-repo-a",
+    "source_url": "https://bitbucket.org/your-workspace/repo-a.git",
+    "target_owner": "your-github-org",
+    "target_repo": "repo-a"
+  },
+  {
+    "id": "project-b-repo-b",
+    "source_url": "https://bitbucket.org/your-workspace/repo-b.git",
+    "target_owner": "your-github-org",
+    "target_repo": "repo-b"
+  }
+]
