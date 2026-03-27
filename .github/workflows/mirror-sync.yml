@@ -1,0 +1,95 @@
+name: Mirror Bitbucket Repositories
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */12 * * *'
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      has_repos: ${{ steps.matrix.outputs.has_repos }}
+    steps:
+      - name: Check out workflow repository
+        uses: actions/checkout@v4
+
+      - name: Build sync matrix
+        id: matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          config_path=".github/mirror-repos.json"
+
+          if [[ ! -f "$config_path" ]]; then
+            echo "Missing $config_path" >&2
+            exit 1
+          fi
+
+          repo_count=$(jq 'length' "$config_path")
+          matrix_json=$(jq -c '{include: .}' "$config_path")
+
+          echo "matrix=$matrix_json" >> "$GITHUB_OUTPUT"
+
+          if [[ "$repo_count" -gt 0 ]]; then
+            echo "has_repos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_repos=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: plan
+    if: needs.plan.outputs.has_repos == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out workflow repository
+        uses: actions/checkout@v4
+
+      - name: Restore mirror cache
+        if: vars.MIRROR_USE_CACHE == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .mirror-cache/${{ matrix.id }}
+          key: mirror-${{ matrix.id }}-${{ github.run_id }}
+          restore-keys: |
+            mirror-${{ matrix.id }}-
+
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.GITHUB_MIRROR_APP_ID }}
+          private-key: ${{ secrets.GITHUB_MIRROR_APP_PRIVATE_KEY }}
+          owner: ${{ matrix.target_owner }}
+          repositories: ${{ matrix.target_repo }}
+
+      - name: Sync mirror
+        shell: bash
+        env:
+          BITBUCKET_TOKEN: ${{ secrets.BITBUCKET_TOKEN }}
+          BITBUCKET_USERNAME: ${{ vars.BITBUCKET_USERNAME }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+
+          ./scripts/sync-bitbucket-mirror.sh \
+            --name "${{ matrix.id }}" \
+            --source-url "${{ matrix.source_url }}" \
+            --target-url "https://github.com/${{ matrix.target_owner }}/${{ matrix.target_repo }}.git" \
+            --state-dir ".mirror-cache/${{ matrix.id }}" \
+            --bitbucket-username "${BITBUCKET_USERNAME:-x-token-auth}" \
+            --bitbucket-token "$BITBUCKET_TOKEN" \
+            --github-token "$GITHUB_TOKEN"
+
+      - name: Save mirror cache
+        if: always() && vars.MIRROR_USE_CACHE == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .mirror-cache/${{ matrix.id }}
+          key: mirror-${{ matrix.id }}-${{ github.run_id }}
